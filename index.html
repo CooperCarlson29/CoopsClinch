@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080b07">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>CoopsClinch</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://accounts.google.com/gsi/client" async></script>
+</head>
+<body>
+<main id="view"></main>
+<nav id="tabs">
+  <button data-tab="home">🏠<span>Home</span></button>
+  <button data-tab="tasks">✅<span>Tasks</span></button>
+  <button data-tab="stats">📊<span>Stats</span></button>
+  <button data-tab="settings">⚙️<span>Settings</span></button>
+</nav>
+<button id="fab" class="lockin fab" hidden onclick="nukeModal()" aria-label="Lock in"></button>
+<div id="modal" hidden></div>
+<div id="toast" hidden></div>
+<input type="file" id="cam" accept="image/*" capture="environment" hidden>
+<input type="file" id="imp" accept="application/json" hidden onchange="importData(this.files[0])">
+<script src="veins.js"></script>
+<script src="fx.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
