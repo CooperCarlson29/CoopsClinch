@@ -10,6 +10,12 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <title>CoopsClinch</title>
 <link rel="stylesheet" href="style.css">
+<script>
+// Shows any startup error on screen so it can be screenshotted and fixed.
+(function(){function show(m){var b=document.getElementById('errbox');if(!b){b=document.createElement('pre');b.id='errbox';b.style.cssText='position:fixed;left:10px;right:10px;top:60px;z-index:99;background:#3a0d12;color:#ffd5dc;border:1px solid #ff5a7a;border-radius:12px;padding:12px;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;max-height:60vh;overflow:auto';(document.body||document.documentElement).appendChild(b);b.textContent='Something broke. Screenshot this:\n';}b.textContent+='\n'+m;}
+addEventListener('error',function(e){show((e.message||'error')+'\n  at '+(e.filename||'').split('/').pop()+':'+e.lineno+':'+e.colno);});
+addEventListener('unhandledrejection',function(e){show('Promise: '+(e.reason&&(e.reason.stack||e.reason.message)||e.reason));});})();
+</script>
 <script src="https://accounts.google.com/gsi/client" async></script>
 </head>
 <body>
