@@ -479,3 +479,4 @@ ol.steps{margin:6px 0 4px;padding-left:20px;font-size:14px;color:var(--tx2);line
 .strip img{width:15%;aspect-ratio:3/4;object-fit:cover;border-radius:6px;opacity:.85;animation:cascade .4s var(--ease-out) both}
 .strip img:nth-child(2){animation-delay:.05s}.strip img:nth-child(3){animation-delay:.1s}.strip img:nth-child(4){animation-delay:.15s}.strip img:nth-child(5){animation-delay:.2s}.strip img:nth-child(6){animation-delay:.25s}
 .newtask .chip .i{width:15px;height:15px}
+.movecard .code{font-family:var(--mono);font-size:34px;letter-spacing:.18em;color:#fff}

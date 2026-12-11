@@ -316,6 +316,7 @@ function addTask(title, due, cat) {
   title = (title ?? $('#tt').value).trim();
   if (!title) { const g = $('#tt')?.closest('.group'); g?.classList.remove('nudge'); void g?.offsetWidth; g?.classList.add('nudge'); haptic('warn'); return toast('Type a task first', 2, 'bad'); }
   S.tasks.push({ id: uid(), title, cat: cat || $('#tcats .on')?.dataset.v || 'other', repeat: $('#trep .on')?.dataset.v || 'none', due: due ?? $('#td')?.value ?? '', ba: !!$('#tb')?.checked, proof: $('#tproof .on')?.dataset.v || 'photo', before: null, done: false });
+  { const nt = S.tasks.at(-1); if (nt.proof === 'photo' && DIGITAL.test(title)) { nt.proof = 'screen'; setTimeout(() => toast('Digital work: using screen proof', 3, 'ok'), 900); } }
   FX.newTask = S.tasks.at(-1).id; save(); render(); Sfx.play('success'); haptic('success'); toast('Task added', 2, 'ok');
 }
 async function takeBefore(id) {
@@ -326,8 +327,8 @@ const MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 365];
 async function proveTask(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
   let img, v;
-  if (t.proof === 'video') { const res = await videoProof(t.title, parseReps(t.title), () => proveTask(id)); if (!res) return; ({ v, img } = res); }
-  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat), () => proveTask(id)); }
+  if (t.proof === 'video' || t.proof === 'screen') { const res = await (t.proof === 'video' ? videoProof(t.title, parseReps(t.title), () => proveTask(id)) : screenProof(t.title, () => proveTask(id))); if (!res) return; ({ v, img } = res); }
+  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat), () => proveTask(id), null, `<button class="tint wide" onclick="closeModal(true);useScreen('${id}')">${ic('screen')}It's digital work: use screen proof</button>`); }
   if (!v) return;
   const m = Math.max(1, Math.min(60, v.minutes || 10)), st0 = streak();
   if (t.repeat === 'none') t.done = true; else t.doneDay = dayKey();
@@ -404,8 +405,35 @@ function videoProof(title, reps, retry) {
     Sfx.play('success');
   });
 }
+// ---------- screen proof (digital work) ----------
+const DIGITAL = /digital|online|essay|google doc|\bdocs?\b|slides|canvas|assignment|coding|\bcode\b|typing|email|spreadsheet|quizlet|khan|\bpdf\b|website|program|computer|laptop/i;
+const newCode = () => Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('');
+function useScreen(id) { const t = S.tasks.find(x => x.id === id); if (!t) return; t.proof = 'screen'; save(); render(); proveTask(id); }
+function verifyScreen(task, img, code) {
+  const sys = `You verify proof of DIGITAL work for a strict productivity app. Strictness ${S.strict}/5. The user photographed their computer, tablet or laptop screen with their phone. A photo of a screen is EXPECTED here, do not fail it for that.
+Anti-cheat code: "${code}". It must be visibly typed somewhere on the screen (document, search bar, notes app, sticky note). If you cannot read it, FAIL and say the code is missing. Accept small misreads of similar characters.
+The screen must show real, substantial work that matches the task (for example the actual essay text, filled-in answers, finished slides). Fail if it is blank, a title page only, unrelated, or clearly someone else's finished example.
+minutes = effort-based screen time: small 10, medium 15-20, big (1h of homework, full essay) 30-45, max 60. feedback: one short, specific sentence in a ${PERSONAS[pickPersona()][3] || 'coach'} voice about what you saw.`;
+  return gem([{ text: `Task: ${task}` }, imgPart(img)], sys, { type: 'OBJECT', properties: { pass: { type: 'BOOLEAN' }, codeSeen: { type: 'BOOLEAN' }, feedback: { type: 'STRING' }, minutes: { type: 'INTEGER' } }, required: ['pass', 'codeSeen', 'feedback', 'minutes'] }, true);
+}
+// Shows a fresh code, then the user photographs their screen with the work + code. Resolves { v, img } on a pass.
+function screenProof(title, retry) {
+  const code = newCode();
+  return new Promise(resolve => {
+    window._snap = async () => {
+      let img; try { img = await takePhoto(1400); } catch (e) { return toast(e.message, 5, 'bad'); }
+      const v = await scanCheck(img, null, title, () => verifyScreen(title, img, code), retry);
+      resolve(v ? { v, img } : null);
+    };
+    modal(`<div class="center"><div class="badge">${ic('screen')}</div><h3>Screen proof</h3><p class="dim">${esc(title)}</p></div>
+      <div class="movecard"><span class="eyebrow">Type this code on your computer</span><b class="num code">${code}</b><span class="meta">It changes every time, so old screenshots don't work.</span></div>
+      <ol class="steps"><li>Type <b>${code}</b> at the end of your work, in the search bar, or in a notes app.</li><li>Get your finished work and the code on screen together.</li><li>Take a clear photo of the screen with your phone.</li></ol>
+      <button class="mag wide" onclick="_snap()">${ic('camera')}Take photo of screen</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
+    Sfx.play('success');
+  });
+}
 // Shows the photo with a scanning beam while the AI checks it. Returns the verdict on a pass, or null after showing why it failed.
-async function scanCheck(img, before, title, check, retry, strip) {
+async function scanCheck(img, before, title, check, retry, strip, alt = '') {
   modal(`<div class="scan"><div class="shot${before ? ' two' : ''}">${before ? `<figure><img src="${before}" alt=""><figcaption>Before</figcaption></figure>` : ''}<figure class="cur"><img src="${img}" alt=""><i class="line"></i><i class="cnr"></i>${before ? '<figcaption>After</figcaption>' : strip ? `<figcaption>${strip.length} frames</figcaption>` : ''}</figure></div>
     ${strip ? `<div class="strip">${[0, .2, .4, .6, .8, .99].map(k => `<img src="${strip[Math.floor(k * (strip.length - 1))]}" alt="">`).join('')}</div>` : ''}
     <p class="eyebrow center"><span class="shimmer">${strip ? 'Watching your video' : 'Checking your proof'}</span></p><p class="center dim small">${esc(title)}</p></div>`, { lock: true });
@@ -417,7 +445,7 @@ async function scanCheck(img, before, title, check, retry, strip) {
   window._retry = retry; Veins.hurt(); Sfx.play('hurt'); haptic('error');
   modal(`<div class="scan fail"><div class="shot"><figure class="cur"><img src="${img}" alt=""><span class="stamp bad">${ic('x')}</span></figure></div></div>
     <div class="center"><h3>${err ? 'Couldn’t check that' : 'Not quite'}</h3><p class="dim">${esc(err ? err.message : v?.feedback || 'The AI could not confirm it.')}</p></div>
-    <button class="mag wide" onclick="closeModal(true);_retry()">${ic(strip ? 'video' : 'camera')}${strip ? 'Record again' : 'Retake photo'}</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
+    <button class="mag wide" onclick="closeModal(true);_retry()">${ic(strip ? 'video' : 'camera')}${strip ? 'Record again' : 'Retake photo'}</button>${alt}<button class="ghost wide" onclick="closeModal()">Cancel</button>`);
   return null;
 }
 function rewardSheet(img, m, feedback, mile, actions) {
@@ -785,6 +813,7 @@ const ICONS = {
   user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20c1.2-3.6 4-5.5 7.2-5.5s6 1.9 7.2 5.5"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2"/>',
   x: '<path d="M7 7l10 10M17 7 7 17"/>',
+  screen: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/>',
   video: '<rect x="3" y="6.5" width="13" height="11" rx="3"/><path d="m16 10.5 5-3v9l-5-3"/>',
 };
 const ic = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -795,8 +824,8 @@ function ring(p, extra = '') {
 
 function taskRow(t, compact) {
   const due = t.due && t.repeat === 'none' ? (t.due < dayKey() ? '<span class="warnt">Overdue</span>' : t.due === dayKey() ? 'Due today' : 'Due ' + new Date(t.due + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })) : '';
-  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : ''].filter(Boolean).join(' · ');
-  const btn = t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic(t.proof === 'video' ? 'video' : 'camera')}${t.proof === 'video' ? 'Record' : 'Prove'}</button>`;
+  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : t.proof === 'screen' ? 'Screen proof' : ''].filter(Boolean).join(' · ');
+  const btn = t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic(t.proof === 'video' ? 'video' : t.proof === 'screen' ? 'screen' : 'camera')}${t.proof === 'video' ? 'Record' : 'Prove'}</button>`;
   return `<div class="item${t.id === FX.newTask ? ' added' : ''}" data-id="${t.id}"><span class="dot c-${t.cat}"></span><span class="main">${esc(t.title)}<span class="meta">${meta}</span></span>
     <span class="acts">${btn}${compact ? '' : `<button class="icon" aria-label="Delete" onclick="delTask('${t.id}')">${ic('trash')}</button>`}</span></div>`;
 }
@@ -843,13 +872,13 @@ function tasksV() {
     <div class="row"><input id="tt" placeholder="What needs doing?" autocomplete="off" onfocus="openNewTask()" onkeydown="if(event.key==='Enter')addTask()"><button class="mag add" aria-label="Add task" onclick="addTask()">${ic('plus')}</button></div>
     <div class="more"><div>
       <div class="chips" id="tcats">${Object.entries(CATS).map(([k, c], i) => `<button class="chip${i === 0 ? ' on' : ''}" data-v="${k}" onclick="chipPick(this)"><span class="dot c-${k}"></span>${c[1]}</button>`).join('')}</div>
-      <div class="chips" id="tproof"><button class="chip on" data-v="photo" onclick="chipPick(this)">${ic('camera')}Photo proof</button><button class="chip" data-v="video" onclick="chipPick(this)">${ic('video')}Video proof</button></div>
+      <div class="chips" id="tproof"><button class="chip on" data-v="photo" onclick="chipPick(this)">${ic('camera')}Photo</button><button class="chip" data-v="video" onclick="chipPick(this)">${ic('video')}Video</button><button class="chip" data-v="screen" onclick="chipPick(this)">${ic('screen')}Screen</button></div>
       <div class="chips" id="trep">${Object.entries(REPEAT).map(([k, r], i) => `<button class="chip${i === 0 ? ' on' : ''}" data-v="${k}" onclick="chipPick(this)">${r}</button>`).join('')}</div>
       <div class="row opts"><label class="due">${ic('cal')}<input id="td" type="date"></label>${swRow('Before & after', '', false, "Hap.fire('select')").replace('class="sw"', 'class="sw" id="tb"')}</div>
     </div></div></div>
   <div class="sec"><span>Today</span></div>
   <div class="group">${open.length ? open.map(t => taskRow(t)).join('') : '<div class="empty">Nothing left today.</div>'}</div>
-  <p class="foot">Swipe a task right to prove it, left to delete. Proof must be a live camera photo; the AI pays minutes by effort.</p>
+  <p class="foot">Swipe a task right to prove it, left to delete. Proof is a live photo, video, or a photo of your screen for digital work. The AI pays minutes by effort.</p>
   ${up.length ? `<div class="sec"><span>Upcoming</span></div><div class="group">${up.map(t => taskRow(t)).join('')}</div>` : ''}
   ${rec.length ? `<div class="sec"><span>Repeating · done for now</span></div><div class="group">${rec.map(t => `<div class="item"><span class="dot c-${t.cat}"></span><span class="main done">${esc(t.title)}<span class="meta">${REPEAT[t.repeat]}</span></span><span class="acts"><button class="icon" aria-label="Delete" onclick="delTask('${t.id}')">${ic('trash')}</button></span></div>`).join('')}</div>` : ''}
   ${done.length ? `<div class="sec"><span>Proven today</span></div><div class="group">${done.map(l => `<div class="item"><span class="okc">${ic('check')}</span><span class="main">${esc(l.title)}</span><span class="num acc">+${l.reward}m</span></div>`).join('')}</div>` : ''}`;
