@@ -1,4 +1,4 @@
-# CoopsClinch: AI screen-time gatekeeper (free web app)
+# Cooped: AI screen-time gatekeeper (free web app)
 
 ## Put it online (free, no GitHub needed): Cloudflare Pages
 1. Go to dash.cloudflare.com and sign up free (email only).

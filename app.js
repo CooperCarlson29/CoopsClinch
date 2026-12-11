@@ -256,7 +256,7 @@ function startGate(app) {
 async function aiTurn() {
   if (!G) return;
   const g = G; g.busy = true; render();
-  const sys = `You are the gatekeeper of the user's personal screen-time blocker app "CoopsClinch". They want to open ${g.app}. Personality: ${PERSONAS[g.p][3]}. Stay in character.
+  const sys = `You are the gatekeeper of the user's personal screen-time blocker app "Cooped". They want to open ${g.app}. Personality: ${PERSONAS[g.p][3]}. Stay in character.
 Your job: talk them out of it when it's a bad idea, and grant time only when it's genuinely reasonable (work done, a real earned break, a legit need like replying to someone). Check their mood: bored, stressed, procrastinating, avoiding a task? Name it kindly and suggest a specific better alternative. Use their goals, open tasks, calendar, past regrets, past excuses (call out repeats!) and past-self messages against weak excuses. Don't cave to repeated begging. Strictness ${S.strict}/5.
 Rules: never grant more than the MAX below. If MAX is 0 you can't grant; instead you may offer a "challenge": a quick real-world task, rewarding 5-20 minutes. Exercise or anything with movement (pushups, squats, jumping jacks, plank) MUST use proof "video" with an exact reps count (or seconds for a plank) that takes under 30 seconds (e.g. 15 pushups). Things that can be shown in one picture (cleared desk, a page of handwritten notes, made bed) use proof "photo". Prefer short grants (5-20m) unless clearly earned. Reply in 1-3 short sentences.
 action: "talk" = keep chatting, "grant" = give minutes now, "deny" = firm no, "challenge" = offer the task with reward minutes.
@@ -657,7 +657,7 @@ function onboard(step = 0) {
   const dots = `<div class="dots">${[0, 1, 2, 3, 4, 5].map(i => `<i class="${i === step ? 'on' : ''}"></i>`).join('')}</div>`;
   const nav = (next = 'Next') => `<button class="mag wide" onclick="obNext()">${next}</button>${step ? `<button class="ghost wide" onclick="onboard(${step - 1})">Back</button>` : ''}`;
   const steps = [
-    () => `<div class="center"><div class="badge">${ic('lock')}</div><h2>Welcome to CoopsClinch</h2><p class="dim">An AI gatekeeper between you and your phone. Earn screen time by proving real work.</p></div>
+    () => `<div class="center"><div class="badge">${ic('lock')}</div><h2>Welcome to Cooped</h2><p class="dim">An AI gatekeeper between you and your phone. Earn screen time by proving real work.</p></div>
       <label>What should the AI call you?</label><input id="on" value="${esc(S.profile.name)}" placeholder="Your name">${nav("Let's go")}`,
     () => `<div class="badge">${ic('target')}</div><h2>Your goals</h2><p class="dim">One per line. The AI throws these back at you when you make excuses.</p>
       <textarea id="og" placeholder="Make varsity&#10;Get an A in chem&#10;Gym 5x a week">${esc(S.goals.join('\n'))}</textarea>${nav()}`,
@@ -689,7 +689,7 @@ function obNext() {
 function exportData() {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' }));
-  a.download = `coopsclinch-backup-${dayKey()}.json`; a.click();
+  a.download = `cooped-backup-${dayKey()}.json`; a.click();
 }
 function importData(f) {
   if (!f) return; const r = new FileReader();
@@ -1064,7 +1064,7 @@ function render() {
 $('#fab').innerHTML = `<span class="lk">${ic('lock')}</span><b>Lock in</b>`;
 $('#tabs').insertAdjacentHTML('beforeend', '<i class="ind"></i>');
 document.body.insertAdjacentHTML('beforeend', '<div id="topbar"><b></b></div>');
-addEventListener('scroll', () => { const tb = $('#topbar'); tb.classList.toggle('show', scrollY > 70 && tab !== 'gate'); tb.firstChild.textContent = { home: 'CoopsClinch', tasks: 'Tasks', stats: 'Stats', settings: 'Settings' }[tab] || ''; }, { passive: true });
+addEventListener('scroll', () => { const tb = $('#topbar'); tb.classList.toggle('show', scrollY > 70 && tab !== 'gate'); tb.firstChild.textContent = { home: 'Cooped', tasks: 'Tasks', stats: 'Stats', settings: 'Settings' }[tab] || ''; }, { passive: true });
 document.documentElement.classList.toggle('calm', !!S.settings.calm); if (S.settings.calm) Veins.still(true);
 document.body.classList.add('boot'); setTimeout(() => document.body.classList.remove('boot'), 1700);
 document.querySelectorAll('#tabs button').forEach(b => { b.innerHTML = ic(b.dataset.tab) + '<span>' + b.textContent.replace(/[^A-Za-z]/g, '') + '</span>'; });
