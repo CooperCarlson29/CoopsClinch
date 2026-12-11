@@ -20,7 +20,7 @@ const toMin = s => { const [h, m] = s.split(':').map(Number); return h * 60 + m;
 // ================= state =================
 const KEY = 'coopsclinch.v1';
 const DEF = {
-  settings: { apiKey: '', model: 'gemini-2.5-flash', persona: 'coach', dailyFree: 10, delay: 10, weeklyReport: true, gClientId: '', shortcut: 'Unlock', sound: true, haptics: true, calm: false },
+  settings: { apiKey: '', model: 'gemini-3.5-flash-lite', vision: 'gemini-flash-latest', persona: 'coach', dailyFree: 10, delay: 10, weeklyReport: true, gClientId: '', shortcut: 'Unlock', sound: true, haptics: true, calm: false },
   profile: { name: '', onboarded: false },
   goals: [], tasks: [], log: [], bank: 0, sessions: [], attempts: [], excuses: [], future: [], schedules: [],
   nuclearUntil: 0, focus: null, focusLog: [], contract: null, strict: 3, reports: [], week: null,
@@ -29,7 +29,10 @@ const DEF = {
 const fill = s => ({ ...structuredClone(DEF), ...s, settings: { ...DEF.settings, ...s.settings }, profile: { ...DEF.profile, ...s.profile } });
 function load() { try { return fill(JSON.parse(localStorage.getItem(KEY)) || {}); } catch { return structuredClone(DEF); } }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Storage full: ' + e.message); } }
-let S = load(), tab = 'home', G = null, gTok = null, cdTimer = null, ob = 0, draftDays = [0, 1, 2, 3, 4, 5, 6];
+let S = load();
+if (S.settings.aiv !== 2) { S.settings.vision = S.settings.model && !/lite/.test(S.settings.model) ? S.settings.model : 'gemini-2.5-flash'; S.settings.model = 'gemini-2.5-flash-lite'; S.settings.aiv = 2; }
+if (/gemini-2\./.test(S.settings.model + S.settings.vision)) { S.settings.model = 'gemini-3.5-flash-lite'; S.settings.vision = 'gemini-flash-latest'; }
+let tab = 'home', G = null, gTok = null, cdTimer = null, ob = 0, draftDays = [0, 1, 2, 3, 4, 5, 6];
 
 (() => { const cut = now() - 90 * DAY; // prune
   S.sessions = S.sessions.filter(s => s.start > cut); S.attempts = S.attempts.filter(a => a.t > cut);
@@ -122,36 +125,54 @@ function rollover() {
 }
 
 // ================= Gemini =================
-async function gem(input, sys, schema) {
-  const { apiKey, model } = S.settings;
+// Two free models: Flash-Lite (high daily limit) for chat/plans, Flash (sharper, low daily limit) for photo checks.
+// If one hits its limit, the other takes over and the tired one rests for a while.
+const aiRest = {};
+async function gem(input, sys, schema, vision = false, retried = false) {
+  const { apiKey, model, vision: vm } = S.settings;
   if (!apiKey) throw Error('Add your free Gemini API key in Settings first.');
   const contents = input[0]?.role ? input : [{ role: 'user', parts: input }];
   const body = JSON.stringify({ systemInstruction: { parts: [{ text: sys }] }, contents, generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.8 } });
-  let r, j;
-  for (let i = 0; i < 3; i++) {
-    try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }); }
-    catch { throw Error('No internet connection.'); }
-    j = await r.json().catch(() => ({}));
-    if (r.ok || (r.status !== 429 && r.status < 500)) break;
-    await sleep(2000 * (i + 1));
+  const order = [...new Set(vision ? [vm, model] : [model, vm])].filter(Boolean);
+  const live = order.filter(m => !(aiRest[m] > now())), list = live.length ? live : order;
+  let r, j, limited = false;
+  for (const m of list) {
+    for (let i = 0; i < 2; i++) {
+      try { r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(apiKey)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }); }
+      catch { throw Error('No internet connection.'); }
+      j = await r.json().catch(() => ({}));
+      if (r.ok || (r.status !== 429 && r.status < 500)) break;
+      if (r.status === 429 && /per.?day|daily|PerDay/i.test(JSON.stringify(j))) break; // daily cap: don't wait, switch
+      await sleep(1500 * (i + 1));
+    }
+    if (r.ok) break;
+    if (r.status === 429) { limited = true; aiRest[m] = now() + (/per.?day|daily|PerDay/i.test(JSON.stringify(j)) ? 3 * HOUR : 2 * MIN); continue; }
+    if (r.status === 404 || r.status >= 500 || /no longer available|not found|not supported|deprecated/i.test(j.error?.message || '')) continue; // model gone or down: try the other
+    break;
   }
-  if (r.status === 429) throw Error('AI free limit hit. Wait a minute and try again.');
+  if (!r.ok && limited) throw Error('AI free limit hit on both models. Try again in a bit.');
+  // Google retired a model: find the newest ones this key can use, then try once more.
+  if (!r.ok && !retried && (r.status === 404 || /no longer available|not found|not supported|deprecated/i.test(j.error?.message || '')) && await pickModels()) return gem(input, sys, schema, vision, true);
   if (!r.ok) throw Error(j.error?.message || 'AI error ' + r.status);
   const t = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').replace(/^\s*```(json)?|```\s*$/g, '');
   try { return JSON.parse(t); } catch { throw Error('AI gave a weird answer. Try again.'); }
 }
 const imgPart = d => ({ inline_data: { mime_type: 'image/jpeg', data: d.split(',')[1] } });
 
+async function pickModels() {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${encodeURIComponent(S.settings.apiKey)}`);
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Error(j.error?.message || 'Key check failed ' + r.status);
+  const names = (j.models || []).filter(m => m.supportedGenerationMethods?.includes('generateContent')).map(m => m.name.replace('models/', ''));
+  const ver = n => parseFloat(n.match(/gemini-([\d.]+)/)?.[1] || 0);
+  const top = re => names.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a))[0];
+  const lite = top(/^gemini-[\d.]+-flash-lite$/) || names.find(n => n === 'gemini-flash-lite-latest'), flash = top(/^gemini-[\d.]+-flash$/) || names.find(n => n === 'gemini-flash-latest');
+  const before = S.settings.model + S.settings.vision;
+  if (lite) S.settings.model = lite; if (flash) S.settings.vision = flash; if (!lite && flash) S.settings.model = flash; save();
+  return S.settings.model + S.settings.vision !== before;
+}
 async function testKey() {
-  try {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${encodeURIComponent(S.settings.apiKey)}`);
-    const j = await r.json(); if (!r.ok) throw Error(j.error?.message || r.status);
-    const names = j.models.filter(m => m.supportedGenerationMethods?.includes('generateContent')).map(m => m.name.replace('models/', ''));
-    const ver = n => parseFloat(n.match(/gemini-([\d.]+)/)?.[1] || 0);
-    const best = names.filter(n => /^gemini-[\d.]+-flash$/.test(n)).sort((a, b) => ver(b) - ver(a))[0] || names.find(n => n === 'gemini-flash-latest');
-    if (best) { S.settings.model = best; save(); }
-    toast(`Key works · ${S.settings.model}`, 4); if ($('#modal').hidden) render();
-  } catch (e) { toast('' + e.message, 5); }
+  try { await pickModels(); toast(`Key works · chat: ${S.settings.model}`, 4); if ($('#modal').hidden) render(); }
+  catch (e) { toast(e.message, 5, 'bad'); }
 }
 
 function ctx() {
@@ -212,7 +233,7 @@ If it passes, award screen-time minutes by real effort: tiny 5, small 10, medium
   const parts = [{ text: `Task: ${task}${cat ? ` (category: ${CATS[cat]?.[1]})` : ''}` }];
   if (before) parts.push({ text: 'BEFORE photo:' }, imgPart(before), { text: 'AFTER photo:' });
   parts.push(imgPart(after));
-  return gem(parts, sys, { type: 'OBJECT', properties: { pass: { type: 'BOOLEAN' }, feedback: { type: 'STRING' }, minutes: { type: 'INTEGER' } }, required: ['pass', 'feedback', 'minutes'] });
+  return gem(parts, sys, { type: 'OBJECT', properties: { pass: { type: 'BOOLEAN' }, feedback: { type: 'STRING' }, minutes: { type: 'INTEGER' } }, required: ['pass', 'feedback', 'minutes'] }, true);
 }
 
 // ================= gate (AI gatekeeper) =================
@@ -237,18 +258,18 @@ async function aiTurn() {
   const g = G; g.busy = true; render();
   const sys = `You are the gatekeeper of the user's personal screen-time blocker app "CoopsClinch". They want to open ${g.app}. Personality: ${PERSONAS[g.p][3]}. Stay in character.
 Your job: talk them out of it when it's a bad idea, and grant time only when it's genuinely reasonable (work done, a real earned break, a legit need like replying to someone). Check their mood: bored, stressed, procrastinating, avoiding a task? Name it kindly and suggest a specific better alternative. Use their goals, open tasks, calendar, past regrets, past excuses (call out repeats!) and past-self messages against weak excuses. Don't cave to repeated begging. Strictness ${S.strict}/5.
-Rules: never grant more than the MAX below. If MAX is 0 you can't grant; instead you may offer a "challenge": a quick real-world task provable with ONE photo (e.g. 20 pushups selfie, cleared desk, a page of handwritten notes), rewarding 5-20 minutes. Prefer short grants (5-20m) unless clearly earned. Reply in 1-3 short sentences.
+Rules: never grant more than the MAX below. If MAX is 0 you can't grant; instead you may offer a "challenge": a quick real-world task, rewarding 5-20 minutes. Exercise or anything with movement (pushups, squats, jumping jacks, plank) MUST use proof "video" with an exact reps count (or seconds for a plank) that takes under 30 seconds (e.g. 15 pushups). Things that can be shown in one picture (cleared desk, a page of handwritten notes, made bed) use proof "photo". Prefer short grants (5-20m) unless clearly earned. Reply in 1-3 short sentences.
 action: "talk" = keep chatting, "grant" = give minutes now, "deny" = firm no, "challenge" = offer the task with reward minutes.
 
 USER DATA:
 ${ctx()}`;
   try {
     const contents = g.msgs.filter(m => !m.err).map(m => ({ role: m.role, parts: [{ text: m.text }] }));
-    const r = await gem(contents, sys, { type: 'OBJECT', properties: { reply: { type: 'STRING' }, action: { type: 'STRING', enum: ['talk', 'grant', 'deny', 'challenge'] }, minutes: { type: 'INTEGER' }, challenge: { type: 'STRING' } }, required: ['reply', 'action'] });
+    const r = await gem(contents, sys, { type: 'OBJECT', properties: { reply: { type: 'STRING' }, action: { type: 'STRING', enum: ['talk', 'grant', 'deny', 'challenge'] }, minutes: { type: 'INTEGER' }, challenge: { type: 'STRING' }, proof: { type: 'STRING', enum: ['photo', 'video'] }, reps: { type: 'INTEGER' } }, required: ['reply', 'action'] });
     g.msgs.push({ role: 'model', text: r.reply }); if (r.action === 'deny') { g.shake = true; Veins.hurt(); Sfx.play('deny'); } else Sfx.play('receive');
     const mx = maxGrant();
     g.card = r.action === 'grant' && mx > 0 ? { type: 'grant', min: Math.max(1, Math.min(r.minutes || 5, mx)) }
-      : r.action === 'challenge' && r.challenge ? { type: 'challenge', text: r.challenge, min: Math.max(1, Math.min(r.minutes || 10, 30)) } : null;
+      : r.action === 'challenge' && r.challenge ? { type: 'challenge', text: r.challenge, proof: r.proof === 'video' || isMove(r.challenge) ? 'video' : 'photo', reps: r.reps || parseReps(r.challenge), min: Math.max(1, Math.min(r.minutes || 10, 30)) } : null;
   } catch (e) { g.msgs.push({ role: 'model', text: '' + e.message, err: true }); }
   g.busy = false; if (G === g && tab === 'gate') render();
 }
@@ -267,11 +288,12 @@ function acceptGrant() {
 }
 async function doChallenge() {
   const g = G, c = g?.card; if (!c) return;
-  let img; try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); }
-  const v = await scanCheck(img, null, c.text, () => verify(c.text, img), doChallenge);
-  if (!v) { g.msgs.push({ role: 'user', text: '(My challenge photo was rejected.)' }); return; }
+  let img, v;
+  if (c.proof === 'video') { const res = await videoProof(c.text, c.reps, doChallenge); if (!res) return; ({ v, img } = res); }
+  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, null, c.text, () => verify(c.text, img), doChallenge); }
+  if (!v) { g.msgs.push({ role: 'user', text: '(My challenge proof was rejected.)' }); return; }
   S.bank += c.min; S.log.push({ title: c.text, cat: 'challenge', reward: c.min, t: now() }); save();
-  g.msgs.push({ role: 'user', text: `(Challenge done with photo proof: "${c.text}". +${c.min} min added to my bank.)` }); g.card = null;
+  g.msgs.push({ role: 'user', text: `(Challenge done with ${c.proof === 'video' ? 'video' : 'photo'} proof: "${c.text}". +${c.min} min added to my bank.)` }); g.card = null;
   rewardSheet(img, c.min, v.feedback, 0, `<button class="mag wide" onclick="closeModal();aiTurn()">Back to the chat</button>`);
   if (G === g) render();
 }
@@ -293,7 +315,7 @@ function useModal() {
 function addTask(title, due, cat) {
   title = (title ?? $('#tt').value).trim();
   if (!title) { const g = $('#tt')?.closest('.group'); g?.classList.remove('nudge'); void g?.offsetWidth; g?.classList.add('nudge'); haptic('warn'); return toast('Type a task first', 2, 'bad'); }
-  S.tasks.push({ id: uid(), title, cat: cat || $('#tcats .on')?.dataset.v || 'other', repeat: $('#trep .on')?.dataset.v || 'none', due: due ?? $('#td')?.value ?? '', ba: !!$('#tb')?.checked, before: null, done: false });
+  S.tasks.push({ id: uid(), title, cat: cat || $('#tcats .on')?.dataset.v || 'other', repeat: $('#trep .on')?.dataset.v || 'none', due: due ?? $('#td')?.value ?? '', ba: !!$('#tb')?.checked, proof: $('#tproof .on')?.dataset.v || 'photo', before: null, done: false });
   FX.newTask = S.tasks.at(-1).id; save(); render(); Sfx.play('success'); haptic('success'); toast('Task added', 2, 'ok');
 }
 async function takeBefore(id) {
@@ -303,8 +325,9 @@ async function takeBefore(id) {
 const MILESTONES = [3, 7, 14, 21, 30, 50, 75, 100, 150, 200, 365];
 async function proveTask(id) {
   const t = S.tasks.find(x => x.id === id); if (!t) return;
-  let img; try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); }
-  const v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat), () => proveTask(id));
+  let img, v;
+  if (t.proof === 'video') { const res = await videoProof(t.title, parseReps(t.title), () => proveTask(id)); if (!res) return; ({ v, img } = res); }
+  else { try { img = await takePhoto(); } catch (e) { return toast(e.message, 5, 'bad'); } v = await scanCheck(img, t.before, t.title, () => verify(t.title, img, t.before, t.cat), () => proveTask(id)); }
   if (!v) return;
   const m = Math.max(1, Math.min(60, v.minutes || 10)), st0 = streak();
   if (t.repeat === 'none') t.done = true; else t.doneDay = dayKey();
@@ -316,10 +339,76 @@ async function proveTask(id) {
     : `<button class="mag wide" onclick="closeModal()">Nice</button>`);
   collapseRow(id).then(render);
 }
+// ---------- video proof ----------
+const MOVES = ['Hold up 1 finger', 'Hold up 2 fingers', 'Hold up 3 fingers', 'Hold up 4 fingers', 'Show an open palm', 'Give a thumbs up', 'Make a peace sign', 'Touch your nose', 'Put a hand on your head', 'Wave at the camera', 'Touch both shoulders'];
+const isMove = t => /push.?up|squat|sit.?up|jumping jack|burpee|lunge|pull.?up|plank|crunch|jump|rep|workout|exercise/i.test(t || '');
+const parseReps = t => +((t || '').match(/(\d+)\s*(?:x\s*)?(?:push|squat|sit|jump|burpee|lunge|pull|crunch|rep|second|sec)/i)?.[1] || 0);
+function takeVideo() {
+  return new Promise((res, rej) => {
+    const i = $('#vcam'); i.value = '';
+    i.onchange = () => {
+      const f = i.files[0]; if (!f) return rej(Error('No video recorded'));
+      if (now() - f.lastModified > 4 * MIN) return rej(Error('Video must be recorded live right now, not picked from your library.'));
+      res(f);
+    };
+    i.click();
+  });
+}
+const seekTo = (v, t) => new Promise(r => { let done = false; const fin = () => { if (done) return; done = true; v.removeEventListener('seeked', fin); r(); }; v.addEventListener('seeked', fin); v.currentTime = t; setTimeout(fin, 2000); });
+// Pulls ~2 frames per second (max 40) out of the clip, small enough to send to the AI in one request.
+function videoFrames(file, max = 40) {
+  return new Promise((res, rej) => {
+    const v = document.createElement('video'), url = URL.createObjectURL(file);
+    v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v.src = url;
+    const quit = setTimeout(() => rej(Error('Could not read that video. Try a shorter one.')), 25000);
+    v.onerror = () => { clearTimeout(quit); rej(Error('Could not read that video')); };
+    v.onloadeddata = async () => {
+      try {
+        await v.play().catch(() => {}); v.pause();
+        const d = v.duration; if (!isFinite(d) || d < 2.5) throw Error('Too short. Record at least 3 seconds.');
+        const len = Math.min(d, 45), n = Math.min(max, Math.max(8, Math.round(len * 2))), step = len / n;
+        const k = Math.min(1, 480 / Math.max(v.videoWidth || 480, v.videoHeight || 480)), c = document.createElement('canvas');
+        c.width = Math.round((v.videoWidth || 480) * k); c.height = Math.round((v.videoHeight || 640) * k);
+        const ctx = c.getContext('2d'), out = [];
+        for (let i = 0; i < n; i++) { await seekTo(v, Math.min(d - .05, i * step + step / 2)); ctx.drawImage(v, 0, 0, c.width, c.height); out.push(c.toDataURL('image/jpeg', .6)); }
+        clearTimeout(quit); URL.revokeObjectURL(url); res({ frames: out, dur: d, fps: n / len });
+      } catch (e) { clearTimeout(quit); rej(e); }
+    };
+  });
+}
+function verifyVideo(task, fr, move, reps) {
+  const sys = `You verify VIDEO proof for a strict productivity app. Strictness ${S.strict}/5. You get ${fr.frames.length} frames sampled evenly (about ${fr.fps.toFixed(1)} per second) from a ${Math.round(fr.dur)}-second video recorded live, in time order.
+Anti-cheat check move: "${move}". It must clearly appear on camera (usually near the start). If you cannot see it, FAIL and say so.
+Fail if it looks like a recording of a screen, stock footage, a different person swapped in, or the task isn't actually happening.
+${reps ? `They must complete ${reps} reps (or ${reps} seconds for holds).` : 'They must clearly do the task.'} Count complete reps conservatively by watching the body go through the full range of motion across frames; partial reps don't count. If frames are too sparse to be sure, count only reps you can see.
+pass = check move seen AND ${reps ? 'count >= required' : 'task clearly done'}. reps = your count (0 if not countable). minutes = effort-based screen time (5-30). feedback: one short sentence in a ${PERSONAS[pickPersona()][3] || 'coach'} voice that states the count you saw.`;
+  const parts = [{ text: `Task: ${task}` }];
+  fr.frames.forEach((f, i) => parts.push({ text: `Frame ${i + 1}` }, imgPart(f)));
+  return gem(parts, sys, { type: 'OBJECT', properties: { pass: { type: 'BOOLEAN' }, checkSeen: { type: 'BOOLEAN' }, reps: { type: 'INTEGER' }, feedback: { type: 'STRING' }, minutes: { type: 'INTEGER' } }, required: ['pass', 'checkSeen', 'reps', 'feedback', 'minutes'] }, true);
+}
+// Shows the random check move, records a live clip, then runs the scan. Resolves { v, img } on a pass, null otherwise.
+function videoProof(title, reps, retry) {
+  const move = MOVES[Math.floor(Math.random() * MOVES.length)];
+  return new Promise(resolve => {
+    window._rec = async () => {
+      let f; try { f = await takeVideo(); } catch (e) { return toast(e.message, 5, 'bad'); }
+      modal(`<div class="center"><div class="badge">${ic('video')}</div><h3>Reading your video…</h3><p class="dim small">Pulling out frames for the AI</p><div class="sk line"></div></div>`, { lock: true });
+      let fr; try { fr = await videoFrames(f); } catch (e) { closeModal(); toast(e.message, 5, 'bad'); return resolve(null); }
+      const v = await scanCheck(fr.frames[0], null, title, () => verifyVideo(title, fr, move, reps), retry, fr.frames);
+      resolve(v ? { v, img: fr.frames[Math.floor(fr.frames.length / 2)] } : null);
+    };
+    modal(`<div class="center"><div class="badge">${ic('video')}</div><h3>Video proof</h3><p class="dim">${esc(title)}</p></div>
+      <div class="movecard"><span class="eyebrow">Your check move</span><b>${move}</b><span class="meta">Do this to the camera first. It changes every time, so old videos don't work.</span></div>
+      <ol class="steps"><li>Prop your phone up so your whole body is in frame.</li><li>Start recording and do the check move.</li><li>Do ${reps ? `<b>${reps}</b> clean reps` : 'the task'}. Under 30 seconds is best.</li></ol>
+      <button class="mag wide" onclick="_rec()">${ic('video')}Record video</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
+    Sfx.play('success');
+  });
+}
 // Shows the photo with a scanning beam while the AI checks it. Returns the verdict on a pass, or null after showing why it failed.
-async function scanCheck(img, before, title, check, retry) {
-  modal(`<div class="scan"><div class="shot${before ? ' two' : ''}">${before ? `<figure><img src="${before}" alt=""><figcaption>Before</figcaption></figure>` : ''}<figure class="cur"><img src="${img}" alt=""><i class="line"></i><i class="cnr"></i>${before ? '<figcaption>After</figcaption>' : ''}</figure></div>
-    <p class="eyebrow center"><span class="shimmer">Checking your proof</span></p><p class="center dim small">${esc(title)}</p></div>`, { lock: true });
+async function scanCheck(img, before, title, check, retry, strip) {
+  modal(`<div class="scan"><div class="shot${before ? ' two' : ''}">${before ? `<figure><img src="${before}" alt=""><figcaption>Before</figcaption></figure>` : ''}<figure class="cur"><img src="${img}" alt=""><i class="line"></i><i class="cnr"></i>${before ? '<figcaption>After</figcaption>' : strip ? `<figcaption>${strip.length} frames</figcaption>` : ''}</figure></div>
+    ${strip ? `<div class="strip">${[0, .2, .4, .6, .8, .99].map(k => `<img src="${strip[Math.floor(k * (strip.length - 1))]}" alt="">`).join('')}</div>` : ''}
+    <p class="eyebrow center"><span class="shimmer">${strip ? 'Watching your video' : 'Checking your proof'}</span></p><p class="center dim small">${esc(title)}</p></div>`, { lock: true });
   haptic('tap'); const beep = setInterval(() => Sfx.play('scan'), 420);
   let v = null, err = null;
   try { [v] = await Promise.all([check(), sleep(reduced() ? 300 : 1600)]); } catch (e) { err = e; }
@@ -328,7 +417,7 @@ async function scanCheck(img, before, title, check, retry) {
   window._retry = retry; Veins.hurt(); Sfx.play('hurt'); haptic('error');
   modal(`<div class="scan fail"><div class="shot"><figure class="cur"><img src="${img}" alt=""><span class="stamp bad">${ic('x')}</span></figure></div></div>
     <div class="center"><h3>${err ? 'Couldn’t check that' : 'Not quite'}</h3><p class="dim">${esc(err ? err.message : v?.feedback || 'The AI could not confirm it.')}</p></div>
-    <button class="mag wide" onclick="closeModal(true);_retry()">${ic('camera')}Retake photo</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
+    <button class="mag wide" onclick="closeModal(true);_retry()">${ic(strip ? 'video' : 'camera')}${strip ? 'Record again' : 'Retake photo'}</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
   return null;
 }
 function rewardSheet(img, m, feedback, mile, actions) {
@@ -435,7 +524,10 @@ function timeSheet() {
     <button class="mag wide" onclick="closeModal();go('tasks')">${ic('camera')}Earn more: prove a task</button>`);
 }
 function openNewTask() { if (FX.taskOpen) return; FX.taskOpen = true; $('.newtask')?.classList.add('open'); }
-function chipPick(el) { el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el)); }
+function chipPick(el) {
+  el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el));
+  if (el.parentNode.id === 'tcats') { const want = el.dataset.v === 'gym' ? 'video' : 'photo'; document.querySelectorAll('#tproof .chip').forEach(c => c.classList.toggle('on', c.dataset.v === want)); }
+}
 function bestStreak() {
   const days = [...new Set(S.log.filter(l => l.cat !== 'focus').map(l => dayKey(l.t)))].sort(); let best = 0, run = 0, prev = null;
   for (const d of days) { const t = new Date(d + 'T12:00').getTime(); run = prev != null && Math.round((t - prev) / DAY) === 1 ? run + 1 : 1; best = Math.max(best, run); prev = t; }
@@ -693,6 +785,7 @@ const ICONS = {
   user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20c1.2-3.6 4-5.5 7.2-5.5s6 1.9 7.2 5.5"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2"/>',
   x: '<path d="M7 7l10 10M17 7 7 17"/>',
+  video: '<rect x="3" y="6.5" width="13" height="11" rx="3"/><path d="m16 10.5 5-3v9l-5-3"/>',
 };
 const ic = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
 function ring(p, extra = '') {
@@ -702,8 +795,8 @@ function ring(p, extra = '') {
 
 function taskRow(t, compact) {
   const due = t.due && t.repeat === 'none' ? (t.due < dayKey() ? '<span class="warnt">Overdue</span>' : t.due === dayKey() ? 'Due today' : 'Due ' + new Date(t.due + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })) : '';
-  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : ''].filter(Boolean).join(' · ');
-  const btn = t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic('camera')}Prove</button>`;
+  const meta = [CATS[t.cat]?.[1] || 'Other', t.repeat !== 'none' ? REPEAT[t.repeat] : '', due, t.ba ? (t.before ? 'Before photo taken' : 'Before & after') : '', t.proof === 'video' ? 'Video proof' : ''].filter(Boolean).join(' · ');
+  const btn = t.ba && !t.before ? `<button class="mag sm" onclick="takeBefore('${t.id}')">${ic('camera')}Before</button>` : `<button class="mag sm" onclick="proveTask('${t.id}')">${ic(t.proof === 'video' ? 'video' : 'camera')}${t.proof === 'video' ? 'Record' : 'Prove'}</button>`;
   return `<div class="item${t.id === FX.newTask ? ' added' : ''}" data-id="${t.id}"><span class="dot c-${t.cat}"></span><span class="main">${esc(t.title)}<span class="meta">${meta}</span></span>
     <span class="acts">${btn}${compact ? '' : `<button class="icon" aria-label="Delete" onclick="delTask('${t.id}')">${ic('trash')}</button>`}</span></div>`;
 }
@@ -750,6 +843,7 @@ function tasksV() {
     <div class="row"><input id="tt" placeholder="What needs doing?" autocomplete="off" onfocus="openNewTask()" onkeydown="if(event.key==='Enter')addTask()"><button class="mag add" aria-label="Add task" onclick="addTask()">${ic('plus')}</button></div>
     <div class="more"><div>
       <div class="chips" id="tcats">${Object.entries(CATS).map(([k, c], i) => `<button class="chip${i === 0 ? ' on' : ''}" data-v="${k}" onclick="chipPick(this)"><span class="dot c-${k}"></span>${c[1]}</button>`).join('')}</div>
+      <div class="chips" id="tproof"><button class="chip on" data-v="photo" onclick="chipPick(this)">${ic('camera')}Photo proof</button><button class="chip" data-v="video" onclick="chipPick(this)">${ic('video')}Video proof</button></div>
       <div class="chips" id="trep">${Object.entries(REPEAT).map(([k, r], i) => `<button class="chip${i === 0 ? ' on' : ''}" data-v="${k}" onclick="chipPick(this)">${r}</button>`).join('')}</div>
       <div class="row opts"><label class="due">${ic('cal')}<input id="td" type="date"></label>${swRow('Before & after', '', false, "Hap.fire('select')").replace('class="sw"', 'class="sw" id="tb"')}</div>
     </div></div></div>
@@ -802,7 +896,7 @@ function gateV() {
   return `<div class="gatehead"><span class="avatar">${P[0]}</span><span class="main"><b>${P[1]}</b><span class="meta">About ${esc(G.app)} · up to ${maxGrant()}m</span></span></div>
   <div id="chat">${G.msgs.filter(m => !m.hidden).map((m, i) => { const sys = m.text.startsWith('('), nw = i >= (G.seen || 0), t = sys ? m.text.slice(1, -1) : m.text; return `<div class="msg ${sys ? 'sys' : m.role}${nw ? ' new' : ''}">${nw && m.role === 'model' && !sys ? words(t) : esc(t)}</div>`; }).join('')}${G.busy ? '<div class="msg model"><span class="typing"><i></i><i></i><i></i></span></div>' : ''}</div>
   ${c?.type === 'grant' ? `<div class="offer"><p class="eyebrow acc">Granted</p><h2 class="num"><span data-count="${c.min}">${c.min}</span> minutes</h2><button class="mag wide" onclick="cancelGate()">No thanks, I'm good</button><button class="tint wide" onclick="acceptGrant()">${ic('unlock')}Unlock ${esc(G.app)}</button></div>` : ''}
-  ${c?.type === 'challenge' ? `<div class="offer"><p class="eyebrow acc">Challenge · +${c.min}m</p><p>${esc(c.text)}</p><button class="mag wide" onclick="doChallenge()">${ic('camera')}Prove it</button></div>` : ''}
+  ${c?.type === 'challenge' ? `<div class="offer"><p class="eyebrow acc">Challenge · +${c.min}m</p><p>${esc(c.text)}</p><button class="mag wide" onclick="doChallenge()">${ic(c.proof === 'video' ? 'video' : 'camera')}${c.proof === 'video' ? 'Record proof' : 'Prove it'}</button></div>` : ''}
   ${!G.busy && !c && G.msgs.length < 4 ? `<div class="chips">${QUICK.map(q => `<button class="chip" onclick="gateSend(${arg(q)})">${esc(q)}</button>`).join('')}</div>` : ''}
   <div class="composer${G.shake ? ' shake' : ''}"><input id="gin" placeholder="Make your case…" ${G.busy ? 'disabled' : ''} onkeydown="if(event.key==='Enter')gateSend()"><button class="send" aria-label="Send" onclick="gateSend()" ${G.busy ? 'disabled' : ''}>${ic('send')}</button></div>
   ${c?.type === 'grant' ? '' : `<button class="mag wide" onclick="cancelGate()">Back to work</button>`}`;
@@ -821,8 +915,10 @@ function settingsV() {
   <div class="card"><h3>AI (free Gemini)</h3>
     <label>API key, free at <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a></label>
     <input type="password" value="${esc(st.apiKey)}" onchange="set('apiKey',this.value.trim())" placeholder="Paste key">
-    <button class="tint sm" onclick="testKey()">Test key + pick best model</button>
-    <label>Model</label><input value="${esc(st.model)}" onchange="set('model',this.value.trim())">
+    <button class="tint sm" onclick="testKey()">Test key + pick best models</button>
+    <label>Chat model (high free limit)</label><input value="${esc(st.model)}" onchange="set('model',this.value.trim())">
+    <label>Photo check model (sharper)</label><input value="${esc(st.vision)}" onchange="set('vision',this.value.trim())">
+    <p class="foot">If one hits its free limit, the other takes over automatically.</p>
     <label>Gatekeeper personality</label>${Object.entries(PERSONAS).map(([k, p]) => `<button class="pcard ${st.persona === k ? 'on' : ''}" onclick="set('persona','${k}');render()"><span class="avatar">${p[0]}</span><span><b>${p[1]}</b><span class="meta">${p[2]}</span></span></button>`).join('')}
   </div>
   <div class="card"><h3>Lock schedules</h3><p class="dim small">Fully locked during these times. Can't be changed while a lock is on.</p>

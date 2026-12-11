@@ -470,3 +470,12 @@ button.add .i{width:22px;height:22px;stroke-width:2.2}
 .live.low{background:rgba(242,184,75,.14);color:var(--amber)}
 .live.low b.num{animation:lowPulse 1.2s ease-in-out infinite}
 @keyframes lowPulse{50%{opacity:.5}}
+
+/* video proof */
+.movecard{display:flex;flex-direction:column;gap:4px;align-items:center;text-align:center;margin:14px 0 10px;padding:16px;border-radius:18px;background:var(--pink-tint);border:1px solid rgba(255,46,136,.35);animation:popIn .5s .15s var(--spring) both}
+.movecard .eyebrow{color:#ff86bb;margin:0}.movecard b{font-size:22px;letter-spacing:-.01em}
+ol.steps{margin:6px 0 4px;padding-left:20px;font-size:14px;color:var(--tx2);line-height:1.5}ol.steps b{color:var(--tx)}
+.strip{display:flex;gap:4px;justify-content:center;margin:-6px 0 12px}
+.strip img{width:15%;aspect-ratio:3/4;object-fit:cover;border-radius:6px;opacity:.85;animation:cascade .4s var(--ease-out) both}
+.strip img:nth-child(2){animation-delay:.05s}.strip img:nth-child(3){animation-delay:.1s}.strip img:nth-child(4){animation-delay:.15s}.strip img:nth-child(5){animation-delay:.2s}.strip img:nth-child(6){animation-delay:.25s}
+.newtask .chip .i{width:15px;height:15px}

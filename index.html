@@ -30,6 +30,7 @@ addEventListener('unhandledrejection',function(e){show('Promise: '+(e.reason&&(e
 <div id="modal" hidden></div>
 <div id="toast" hidden></div>
 <input type="file" id="cam" accept="image/*" capture="environment" hidden>
+<input type="file" id="vcam" accept="video/*" capture="user" hidden>
 <input type="file" id="imp" accept="application/json" hidden onchange="importData(this.files[0])">
 <script src="veins.js"></script>
 <script src="fx.js"></script>
