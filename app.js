@@ -392,34 +392,38 @@ function takeVideo() {
 }
 const seekTo = (v, t) => new Promise(r => { let done = false; const fin = () => { if (done) return; done = true; v.removeEventListener('seeked', fin); r(); }; v.addEventListener('seeked', fin); v.currentTime = t; setTimeout(fin, 2000); });
 // Pulls ~2 frames per second (max 40) out of the clip, small enough to send to the AI in one request.
-function videoFrames(file, max = 40) {
+// Up to 3 minutes: 2 frames/sec for the first 30s (rep detail), then 1 frame/sec. Max ~210 small frames, still one AI request.
+const VMAX = 180;
+function videoFrames(file, onProg) {
   return new Promise((res, rej) => {
     const v = document.createElement('video'), url = URL.createObjectURL(file);
     v.muted = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto'; v.src = url;
-    const quit = setTimeout(() => rej(Error('Could not read that video. Try a shorter one.')), 25000);
+    const quit = setTimeout(() => rej(Error('Could not read that video. Try a shorter one.')), 150000);
     v.onerror = () => { clearTimeout(quit); rej(Error('Could not read that video')); };
     v.onloadeddata = async () => {
       try {
         await v.play().catch(() => {}); v.pause();
         const d = v.duration; if (!isFinite(d) || d < 2.5) throw Error('Too short. Record at least 3 seconds.');
-        const len = Math.min(d, 45), n = Math.min(max, Math.max(8, Math.round(len * 2))), step = len / n;
-        const k = Math.min(1, 480 / Math.max(v.videoWidth || 480, v.videoHeight || 480)), c = document.createElement('canvas');
+        const len = Math.min(d, VMAX), times = [];
+        if (len <= 30) { const n = Math.max(8, Math.round(len * 2)); for (let i = 0; i < n; i++) times.push((i + .5) * len / n); }
+        else { for (let t = .25; t < 30; t += .5) times.push(t); for (let t = 30.5; t < len; t += 1) times.push(t); }
+        const k = Math.min(1, (times.length > 60 ? 384 : 480) / Math.max(v.videoWidth || 480, v.videoHeight || 480)), c = document.createElement('canvas');
         c.width = Math.round((v.videoWidth || 480) * k); c.height = Math.round((v.videoHeight || 640) * k);
         const ctx = c.getContext('2d'), out = [];
-        for (let i = 0; i < n; i++) { await seekTo(v, Math.min(d - .05, i * step + step / 2)); ctx.drawImage(v, 0, 0, c.width, c.height); out.push(c.toDataURL('image/jpeg', .6)); }
-        clearTimeout(quit); URL.revokeObjectURL(url); res({ frames: out, dur: d, fps: n / len });
+        for (let i = 0; i < times.length; i++) { await seekTo(v, Math.min(d - .05, times[i])); ctx.drawImage(v, 0, 0, c.width, c.height); out.push(c.toDataURL('image/jpeg', times.length > 60 ? .55 : .6)); onProg?.(i + 1, times.length); }
+        clearTimeout(quit); URL.revokeObjectURL(url); res({ frames: out, times, dur: d, used: len, fps: times.length / len });
       } catch (e) { clearTimeout(quit); rej(e); }
     };
   });
 }
 function verifyVideo(task, fr, move, reps) {
-  const sys = `You verify VIDEO proof for a strict productivity app. Strictness ${S.strict}/5. You get ${fr.frames.length} frames sampled evenly (about ${fr.fps.toFixed(1)} per second) from a ${Math.round(fr.dur)}-second video recorded live, in time order.
+  const sys = `You verify VIDEO proof for a strict productivity app. Strictness ${S.strict}/5. You get ${fr.frames.length} frames from a ${Math.round(fr.dur)}-second video recorded live, in time order${fr.used > 30 ? ' (2 per second for the first 30 seconds, then 1 per second' + (fr.dur > fr.used ? `, only the first ${fr.used} seconds were sent` : '') + ')' : ` (about ${fr.fps.toFixed(1)} per second)`}. Each frame is labeled with its timestamp.
 Anti-cheat check move: "${move}". It must clearly appear on camera (usually near the start). If you cannot see it, FAIL and say so.
 Fail if it looks like a recording of a screen, stock footage, a different person swapped in, or the task isn't actually happening.
 ${reps ? `They must complete ${reps} reps (or ${reps} seconds for holds).` : 'They must clearly do the task.'} Count complete reps conservatively by watching the body go through the full range of motion across frames; partial reps don't count. If frames are too sparse to be sure, count only reps you can see.
 pass = check move seen AND ${reps ? 'count >= required' : 'task clearly done'}. reps = your count (0 if not countable). minutes = effort-based screen time (5-30). feedback: one short sentence in a ${PERSONAS[pickPersona()][3] || 'coach'} voice that states the count you saw.`;
   const parts = [{ text: `Task: ${task}` }];
-  fr.frames.forEach((f, i) => parts.push({ text: `Frame ${i + 1}` }, imgPart(f)));
+  fr.frames.forEach((f, i) => parts.push({ text: `Frame ${i + 1} (t=${fr.times[i].toFixed(1)}s)` }, imgPart(f)));
   return gem(parts, sys, { type: 'OBJECT', properties: { pass: { type: 'BOOLEAN' }, checkSeen: { type: 'BOOLEAN' }, reps: { type: 'INTEGER' }, feedback: { type: 'STRING' }, minutes: { type: 'INTEGER' } }, required: ['pass', 'checkSeen', 'reps', 'feedback', 'minutes'] }, true);
 }
 // Shows the random check move, records a live clip, then runs the scan. Resolves { v, img } on a pass, null otherwise.
@@ -428,14 +432,14 @@ function videoProof(title, reps, retry) {
   return new Promise(resolve => {
     window._rec = async () => {
       let f; try { f = await takeVideo(); } catch (e) { return toast(e.message, 5, 'bad'); }
-      modal(`<div class="center"><div class="badge">${ic('video')}</div><h3>Reading your video…</h3><p class="dim small">Pulling out frames for the AI</p><div class="sk line"></div></div>`, { lock: true });
-      let fr; try { fr = await videoFrames(f); } catch (e) { closeModal(); toast(e.message, 5, 'bad'); return resolve(null); }
+      modal(`<div class="center"><div class="badge">${ic('video')}</div><h3>Reading your video…</h3><p class="dim small" id="vprog">Pulling out frames for the AI</p><div class="bar"><i id="vbar" style="width:0%"></i></div></div>`, { lock: true });
+      let fr; try { fr = await videoFrames(f, (i, n) => { const b = $('#vbar'), t = $('#vprog'); if (b) b.style.width = (i / n * 100) + '%'; if (t) t.textContent = `Frame ${i} of ${n}`; }); } catch (e) { closeModal(); toast(e.message, 5, 'bad'); return resolve(null); }
       const v = await scanCheck(fr.frames[0], null, title, () => verifyVideo(title, fr, move, reps), retry, fr.frames);
       resolve(v ? { v, img: fr.frames[Math.floor(fr.frames.length / 2)] } : null);
     };
     modal(`<div class="center"><div class="badge">${ic('video')}</div><h3>Video proof</h3><p class="dim">${esc(title)}</p></div>
       <div class="movecard"><span class="eyebrow">Your check move</span><b>${move}</b><span class="meta">Do this to the camera first. It changes every time, so old videos don't work.</span></div>
-      <ol class="steps"><li>Prop your phone up so your whole body is in frame.</li><li>Start recording and do the check move.</li><li>Do ${reps ? `<b>${reps}</b> clean reps` : 'the task'}. Under 30 seconds is best.</li></ol>
+      <ol class="steps"><li>Prop your phone up so your whole body is in frame.</li><li>Start recording and do the check move.</li><li>Do ${reps ? `<b>${reps}</b> clean reps` : 'the task'}. Up to 3 minutes. For longer sets keep a steady pace so every rep shows.</li></ol>
       <button class="mag wide" onclick="_rec()">${ic('video')}Record video</button><button class="ghost wide" onclick="closeModal()">Cancel</button>`);
     Sfx.play('success');
   });

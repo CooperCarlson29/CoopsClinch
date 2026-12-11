@@ -487,3 +487,4 @@ ol.steps{margin:6px 0 4px;padding-left:20px;font-size:14px;color:var(--tx2);line
 .offer.spend .chips{margin:12px 0 4px}
 #chat~.offer.spend .chip.on{background:rgba(181,232,106,.18);color:var(--acc);border-color:rgba(181,232,106,.45)}
 .kvs .till{display:block;font-style:normal;font-size:11px;color:var(--tx3);font-family:var(--mono);margin-top:1px}
+#vbar{transition:width .2s}
