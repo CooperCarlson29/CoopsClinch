@@ -24,7 +24,7 @@ const DEF = {
   profile: { name: '', onboarded: false },
   goals: [], tasks: [], log: [], bank: 0, sessions: [], attempts: [], excuses: [], future: [], schedules: [],
   nuclearUntil: 0, focus: null, focusLog: [], contract: null, strict: 3, reports: [], week: null,
-  freeUsed: { day: '', min: 0 }, cal: null, plan: null,
+  freeUsed: { day: '', min: 0 }, cal: null, plan: null, bankResetAt: 0, unused: [],
 };
 const fill = s => ({ ...structuredClone(DEF), ...s, settings: { ...DEF.settings, ...s.settings }, profile: { ...DEF.profile, ...s.profile } });
 function load() { try { return fill(JSON.parse(localStorage.getItem(KEY)) || {}); } catch { return structuredClone(DEF); } }
@@ -63,11 +63,11 @@ const remaining = s => Math.max(0, Math.ceil((sessEnd(s) - now()) / MIN));
 function runUnlock(m) { location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(S.settings.shortcut)}&input=text&text=${m}`; }
 function endActive() { const a = active(); if (a) { a.min = Math.max(0, Math.floor((now() - a.start) / MIN)); save(); setTimeout(() => runUnlock(0), 300); } }
 
-function schedWindows() {
+function schedWindows(list = S.schedules) {
   const out = [];
   for (let d = 1; d >= -1; d--) {
     const day0 = dayStartAgo(d), wd = new Date(day0).getDay();
-    for (const s of S.schedules) {
+    for (const s of list) {
       if (!s.on || !s.days.includes(wd)) continue;
       const a = toMin(s.from), b = toMin(s.to), st = new Date(day0), en = new Date(day0);
       st.setHours(0, a, 0, 0); en.setHours(0, b, 0, 0); if (b <= a) en.setDate(en.getDate() + 1);
@@ -108,7 +108,20 @@ const todayTasks = () => S.tasks.filter(t => isOpen(t) && (t.repeat !== 'none' |
 const upcomingTasks = () => S.tasks.filter(t => t.repeat === 'none' && !t.done && t.due > dayKey()).sort((a, b) => a.due.localeCompare(b.due));
 
 // weekly rollover: contract consequences + AI report
+// ---------- earned time resets at bedtime ----------
+// Bedtime = an "on" schedule named like bed/sleep/night, or one that starts in the evening (6pm-3am). No bedtime -> midnight.
+const bedScheds = () => S.schedules.filter(s => s.on && (/bed|sleep|night/i.test(s.label) || toMin(s.from) >= 18 * 60 || toMin(s.from) <= 180));
+function lastBankReset() { const st = schedWindows(bedScheds()).map(w => w.start).filter(t => t <= now()); return st.length ? Math.max(...st) : startOfDay(); }
+function nextBankReset() { const st = schedWindows(bedScheds()).map(w => w.start).filter(t => t > now()); return st.length ? Math.min(...st) : startOfDay() + DAY; }
+function bankReset() {
+  const due = lastBankReset();
+  if (!S.bankResetAt) { S.bankResetAt = now(); return save(); } // first run after update: don't wipe anything
+  if (S.bankResetAt >= due) return;
+  if (S.bank > 0) { const left = S.bank; S.unused.push({ t: due, min: left }); S.unused = S.unused.slice(-400); setTimeout(() => toast(`${left} earned minutes reset at bedtime. Saved toward future eggs.`, 4, 'ok'), 1200); }
+  S.bank = 0; S.bankResetAt = now(); save();
+}
 function rollover() {
+  bankReset();
   const ws = weekStart(); if (S.week === ws) return;
   const prev = S.week; S.week = ws;
   if (prev) {
@@ -186,7 +199,7 @@ function ctx() {
     S.profile.name ? `User's name: ${S.profile.name}` : '',
     `Goals: ${S.goals.join('; ') || 'none set'}`,
     `Strictness: ${S.strict}/5 (5 = very hard to convince)`,
-    `Earned time bank: ${S.bank}m. Free allowance left today: ${freeLeft()}m. This week used: ${weekUsed()}m${S.contract ? ` of ${S.contract.limit}m contract limit` : ''}.`,
+    `Earned time bank: ${S.bank}m (resets at ${time(nextBankReset())}). Free allowance left today: ${freeLeft()}m. This week used: ${weekUsed()}m${S.contract ? ` of ${S.contract.limit}m contract limit` : ''}.`,
     minsToLock() < 600 ? `Next scheduled lock starts in ${minsToLock()}m.` : '',
     `MAX YOU MAY GRANT NOW: ${maxGrant()} minutes.`,
     S.contract ? `Weekly contract promise: "${S.contract.promise}"` : '',
@@ -278,6 +291,23 @@ function gateSend(text) {
   G.msgs.push({ role: 'user', text: t }); G.card = null; Sfx.play('send');
   S.excuses.push({ t: now(), app: G.app, text: t.slice(0, 200) }); S.excuses = S.excuses.slice(-30); save();
   aiTurn();
+}
+// ---------- spend earned time (no AI arguing: you already proved the work) ----------
+const spendable = () => lockInfo() ? 0 : Math.max(0, Math.min(S.bank, weekLeft(), minsToLock()));
+function spendCard() {
+  const max = spendable(), opts = [5, 10, 15].filter(m => m < max).concat(max);
+  if (!pick.s || pick.s > max) pick.s = Math.min(10, max);
+  return `<div class="offer spend"><p class="eyebrow acc">Earned time · resets at ${time(nextBankReset())}</p><h2 class="num">${max} min ready</h2>
+    <div class="chips seg">${opts.map(m => `<button class="chip${m === pick.s ? ' on' : ''}" onclick="pickSpend(${m},this)">${m === max && max > 15 ? 'All' : m + 'm'}</button>`).join('')}</div>
+    ${holdBtn(`Hold to unlock ${pick.s} min`, () => spendEarned(pick.s), 1000, 'tint')}</div>`;
+}
+function pickSpend(m, el) { pick.s = m; el.parentNode.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === el)); const l = el.closest('.offer').querySelector('.hold .lbl'); if (l) l.textContent = `Hold to unlock ${m} min`; }
+function spendEarned(m) {
+  m = Math.min(m, spendable()); if (!G || m <= 0) return;
+  S.bank -= m; S.sessions.push({ app: G.app, min: m, start: now(), regret: null, earned: true });
+  const a = S.attempts.at(-1); if (a) a.granted = m;
+  save(); Sfx.play('unlock'); haptic('success'); Veins.surge(); $('.offer.spend')?.classList.add('releasing');
+  G = null; setTimeout(() => { tab = 'home'; render(); runUnlock(m); }, reduced() ? 0 : 620);
 }
 function acceptGrant() {
   const m = Math.min(G.card.min, maxGrant()); if (m <= 0) return toast('No time available', 2.5, 'bad');
@@ -544,7 +574,7 @@ async function delSched(id) { if (lockInfo()) return toast("Can't change locks w
 function toggleDay(d) { draftDays = draftDays.includes(d) ? draftDays.filter(x => x !== d) : [...draftDays, d]; render(); }
 
 function timeSheet() {
-  const rows = [['Earned bank', S.bank + 'm', 'From proven tasks and challenges'], ['Free today', freeLeft() + 'm', `Resets at midnight · ${S.settings.dailyFree}m a day`],
+  const rows = [['Earned bank', S.bank + 'm', `From proven tasks · resets at ${time(nextBankReset())}`], ['Free today', freeLeft() + 'm', `Resets at midnight · ${S.settings.dailyFree}m a day`],
     S.contract ? ['Left this week', fmtM(weekLeft()), 'Your weekly contract'] : null, minsToLock() < 1440 ? ['Until next lock', fmtM(minsToLock()), 'Scheduled lock'] : null].filter(Boolean);
   modal(`<div class="center"><div class="badge">${ic('clock')}</div><h2 class="num">${maxGrant()} minutes</h2><p class="dim">available right now. The AI can grant up to this, never more.</p></div>
     <div class="group">${rows.map(([a, b, c]) => `<div class="item"><span class="main">${a}<span class="meta">${c}</span></span><b class="num">${b}</b></div>`).join('')}</div>
@@ -840,7 +870,7 @@ function homeV() {
     ? `<section class="hero lockcard">${lk.kind === 'focus' ? `<p class="eyebrow">${esc(lk.label)}</p><div class="fring">${ring((lk.until - now()) / (lk.until - S.focus.start) * 100, `data-rs="${S.focus.start}" data-ru="${lk.until}"`)}<div class="timer num" data-until="${lk.until}">${clock(lk.until - now())}</div></div>` : `<div class="lockic">${ic(lk.icon)}</div><p class="eyebrow">${esc(lk.label)}</p><div class="timer num" data-until="${lk.until}">${clock(lk.until - now())}</div>`}
         ${lk.kind === 'focus' ? `<p class="dim">${esc(S.focus.task || 'Deep work')} · +${Math.max(1, Math.round(S.focus.min / 5))}m when done</p><button class="ghost sm" onclick="giveUpFocus()">Give up</button>` : `<p class="dim">Until ${time(lk.until)} · no unlocks, no deals.</p>`}</section>`
     : `<section class="hero"><div class="ringwrap" role="button" aria-label="Where your minutes come from" onclick="timeSheet()">${ring(pct)}<div class="ringlbl"><b class="num" data-v="${avail}">${avail}</b><span>min available</span></div></div>
-        <div class="kvs"><div><span>Earned</span><b class="num">${S.bank}m</b></div><div><span>Free today</span><b class="num">${freeLeft()}m</b></div>
+        <div class="kvs"><div><span>Earned<em class="till">till ${time(nextBankReset())}</em></span><b class="num">${S.bank}m</b></div><div><span>Free today</span><b class="num">${freeLeft()}m</b></div>
         ${c ? `<div><span>Left this week</span><b class="num">${fmtM(weekLeft())}</b></div>` : `<div><span>Urges resisted</span><b class="num">${wkAtt.filter(x => x.resisted).length}/${wkAtt.length}</b></div>`}
         <div><span>Strictness</span><span class="meter">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= S.strict ? 'on' : ''}"></i>`).join('')}</span></div></div></section>`;
   return `
@@ -926,6 +956,7 @@ function gateV() {
   <div id="chat">${G.msgs.filter(m => !m.hidden).map((m, i) => { const sys = m.text.startsWith('('), nw = i >= (G.seen || 0), t = sys ? m.text.slice(1, -1) : m.text; return `<div class="msg ${sys ? 'sys' : m.role}${nw ? ' new' : ''}">${nw && m.role === 'model' && !sys ? words(t) : esc(t)}</div>`; }).join('')}${G.busy ? '<div class="msg model"><span class="typing"><i></i><i></i><i></i></span></div>' : ''}</div>
   ${c?.type === 'grant' ? `<div class="offer"><p class="eyebrow acc">Granted</p><h2 class="num"><span data-count="${c.min}">${c.min}</span> minutes</h2><button class="mag wide" onclick="cancelGate()">No thanks, I'm good</button><button class="tint wide" onclick="acceptGrant()">${ic('unlock')}Unlock ${esc(G.app)}</button></div>` : ''}
   ${c?.type === 'challenge' ? `<div class="offer"><p class="eyebrow acc">Challenge · +${c.min}m</p><p>${esc(c.text)}</p><button class="mag wide" onclick="doChallenge()">${ic(c.proof === 'video' ? 'video' : 'camera')}${c.proof === 'video' ? 'Record proof' : 'Prove it'}</button></div>` : ''}
+  ${!G.busy && !c && spendable() > 0 ? spendCard() : ''}
   ${!G.busy && !c && G.msgs.length < 4 ? `<div class="chips">${QUICK.map(q => `<button class="chip" onclick="gateSend(${arg(q)})">${esc(q)}</button>`).join('')}</div>` : ''}
   <div class="composer${G.shake ? ' shake' : ''}"><input id="gin" placeholder="Make your case…" ${G.busy ? 'disabled' : ''} onkeydown="if(event.key==='Enter')gateSend()"><button class="send" aria-label="Send" onclick="gateSend()" ${G.busy ? 'disabled' : ''}>${ic('send')}</button></div>
   ${c?.type === 'grant' ? '' : `<button class="mag wide" onclick="cancelGate()">Back to work</button>`}`;

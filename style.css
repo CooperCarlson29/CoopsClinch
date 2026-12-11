@@ -480,3 +480,10 @@ ol.steps{margin:6px 0 4px;padding-left:20px;font-size:14px;color:var(--tx2);line
 .strip img:nth-child(2){animation-delay:.05s}.strip img:nth-child(3){animation-delay:.1s}.strip img:nth-child(4){animation-delay:.15s}.strip img:nth-child(5){animation-delay:.2s}.strip img:nth-child(6){animation-delay:.25s}
 .newtask .chip .i{width:15px;height:15px}
 .movecard .code{font-family:var(--mono);font-size:34px;letter-spacing:.18em;color:#fff}
+
+/* spend earned time */
+.offer.spend{margin-top:12px}
+.offer.spend h2{font-size:26px}
+.offer.spend .chips{margin:12px 0 4px}
+#chat~.offer.spend .chip.on{background:rgba(181,232,106,.18);color:var(--acc);border-color:rgba(181,232,106,.45)}
+.kvs .till{display:block;font-style:normal;font-size:11px;color:var(--tx3);font-family:var(--mono);margin-top:1px}
