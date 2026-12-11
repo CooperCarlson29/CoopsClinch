@@ -275,6 +275,7 @@ async function aiTurn() {
   const sys = `You are the gatekeeper of the user's personal screen-time blocker app "Cooped". They want to open ${g.app}. Personality: ${PERSONAS[g.p][3]}. Stay in character.
 Your job: talk them out of it when it's a bad idea, and grant time only when it's genuinely reasonable (work done, a real earned break, a legit need like replying to someone). Check their mood: bored, stressed, procrastinating, avoiding a task? Name it kindly and suggest a specific better alternative. Use their goals, open tasks, calendar, past regrets, past excuses (call out repeats!) and past-self messages against weak excuses. Don't cave to repeated begging. Strictness ${S.strict}/5.
 Rules: never grant more than the MAX below. If MAX is 0 you can't grant; instead you may offer a "challenge": a quick real-world task, rewarding 5-20 minutes. Exercise or anything with movement (pushups, squats, jumping jacks, plank) MUST use proof "video" with an exact reps count (or seconds for a plank) that takes under 30 seconds (e.g. 15 pushups). Things that can be shown in one picture (cleared desk, a page of handwritten notes, made bed) use proof "photo". Prefer short grants (5-20m) unless clearly earned. Reply in 1-3 short sentences.
+EARNED TIME RULE (overrides everything above): the earned time bank (${S.bank}m) belongs to the user, they already proved the work. If they ask to use earned/banked time, you MUST reply with action "grant" and minutes = the amount they ask for (or all of it if they don't say), capped at the earned bank and MAX. One short comment is fine, but never refuse, bargain or demand a challenge for earned minutes. Only free-allowance minutes need convincing.
 action: "talk" = keep chatting, "grant" = give minutes now, "deny" = firm no, "challenge" = offer the task with reward minutes.
 
 USER DATA:
@@ -283,7 +284,8 @@ ${ctx()}`;
     const contents = g.msgs.filter(m => !m.err).map(m => ({ role: m.role, parts: [{ text: m.text }] }));
     const r = await gem(contents, sys, { type: 'OBJECT', properties: { reply: { type: 'STRING' }, action: { type: 'STRING', enum: ['talk', 'grant', 'deny', 'challenge'] }, minutes: { type: 'INTEGER' }, challenge: { type: 'STRING' }, proof: { type: 'STRING', enum: ['photo', 'video'] }, reps: { type: 'INTEGER' } }, required: ['reply', 'action'] });
     g.msgs.push({ role: 'model', text: r.reply }); if (r.action === 'deny') { g.shake = true; Veins.hurt(); Sfx.play('deny'); } else Sfx.play('receive');
-    const mx = maxGrant();
+    const mx = maxGrant(), last = [...g.msgs].reverse().find(m => m.role === 'user' && !m.hidden)?.text || '';
+    if (r.action !== 'grant' && spendable() > 0 && /earn|bank|saved|my (time|minutes)|proved|i worked|i did (it|my)/i.test(last)) { const ask = +(last.match(/(\d+)\s*(m|min)/i)?.[1] || 0); r.action = 'grant'; r.minutes = Math.min(ask || spendable(), spendable()); }
     g.card = r.action === 'grant' && mx > 0 ? { type: 'grant', min: Math.max(1, Math.min(r.minutes || 5, mx)) }
       : r.action === 'challenge' && r.challenge ? { type: 'challenge', text: r.challenge, proof: r.proof === 'video' || isMove(r.challenge) ? 'video' : 'photo', reps: r.reps || parseReps(r.challenge), min: Math.max(1, Math.min(r.minutes || 10, 30)) } : null;
   } catch (e) { g.msgs.push({ role: 'model', text: '' + e.message, err: true }); }
@@ -959,7 +961,7 @@ function gateV() {
   <div id="chat">${G.msgs.filter(m => !m.hidden).map((m, i) => { const sys = m.text.startsWith('('), nw = i >= (G.seen || 0), t = sys ? m.text.slice(1, -1) : m.text; return `<div class="msg ${sys ? 'sys' : m.role}${nw ? ' new' : ''}">${nw && m.role === 'model' && !sys ? words(t) : esc(t)}</div>`; }).join('')}${G.busy ? '<div class="msg model"><span class="typing"><i></i><i></i><i></i></span></div>' : ''}</div>
   ${c?.type === 'grant' ? `<div class="offer"><p class="eyebrow acc">Granted</p><h2 class="num"><span data-count="${c.min}">${c.min}</span> minutes</h2><button class="mag wide" onclick="cancelGate()">No thanks, I'm good</button><button class="tint wide" onclick="acceptGrant()">${ic('unlock')}Unlock ${esc(G.app)}</button></div>` : ''}
   ${c?.type === 'challenge' ? `<div class="offer"><p class="eyebrow acc">Challenge · +${c.min}m</p><p>${esc(c.text)}</p><button class="mag wide" onclick="doChallenge()">${ic(c.proof === 'video' ? 'video' : 'camera')}${c.proof === 'video' ? 'Record proof' : 'Prove it'}</button></div>` : ''}
-  ${!G.busy && !c && spendable() > 0 ? spendCard() : ''}
+  ${!G.busy && c?.type !== 'grant' && spendable() > 0 ? spendCard() : ''}
   ${!G.busy && !c && G.msgs.length < 4 ? `<div class="chips">${QUICK.map(q => `<button class="chip" onclick="gateSend(${arg(q)})">${esc(q)}</button>`).join('')}</div>` : ''}
   <div class="composer${G.shake ? ' shake' : ''}"><input id="gin" placeholder="Make your case…" ${G.busy ? 'disabled' : ''} onkeydown="if(event.key==='Enter')gateSend()"><button class="send" aria-label="Send" onclick="gateSend()" ${G.busy ? 'disabled' : ''}>${ic('send')}</button></div>
   ${c?.type === 'grant' ? '' : `<button class="mag wide" onclick="cancelGate()">Back to work</button>`}`;
