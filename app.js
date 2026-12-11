@@ -60,7 +60,10 @@ function spend(m) { const f = Math.min(m, freeLeft()); S.freeUsed.min += f; S.ba
 function active() { const s = S.sessions.at(-1); return s && s.start + s.min * MIN > now() ? s : null; }
 const sessEnd = s => s.start + s.min * MIN;
 const remaining = s => Math.max(0, Math.ceil((sessEnd(s) - now()) / MIN));
-function runUnlock(m) { location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(S.settings.shortcut)}&input=text&text=${m}`; }
+// The app works out the end time itself and sends it as text (e.g. "Dec 11, 2026, 11:55 PM").
+// The Unlock shortcut just saves that text to lockin.txt: no date math inside Shortcuts.
+const unlockText = m => new Date(now() + m * MIN).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+function runUnlock(m) { location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(S.settings.shortcut)}&input=text&text=${encodeURIComponent(unlockText(m))}`; }
 function endActive() { const a = active(); if (a) { a.min = Math.max(0, Math.floor((now() - a.start) / MIN)); save(); setTimeout(() => runUnlock(0), 300); } }
 
 function schedWindows(list = S.schedules) {
@@ -1001,9 +1004,7 @@ function settingsV() {
   <div class="card"><details><summary>Setup guide (iPhone blocker)</summary>
     <p><b>1. Open this site in Safari.</b> Share → Add to Home Screen. Turn <b>OFF “Open as Web App”</b> if you see it, so the icon and the blocker share data.</p>
     <p><b>2. Shortcut “${esc(st.shortcut)}”</b> (Shortcuts app → +):</p>
-    <ol><li><b>Adjust Date</b>: Add [Shortcut Input] <i>minutes</i> to <b>Current Date</b>.</li>
-      <li><b>Text</b>: put the [Adjusted Date] variable inside.</li>
-      <li><b>Save File</b>: save [Text] to folder <b>Shortcuts</b>, subpath <code>lockin.txt</code>. Ask Where to Save OFF, Overwrite ON.</li>
+    <ol><li><b>Save File</b>: save [Shortcut Input] to folder <b>Shortcuts</b>, subpath <code>lockin.txt</code>. Ask Where to Save OFF, Overwrite ON. (Cooped sends the finished end time, so no date math is needed.)</li>
       <li>Tap ⓘ → receive <b>Text</b> input. If there's no input: <b>Continue</b>.</li>
       <li>Name it <b>${esc(st.shortcut)}</b>. Tap “Test: run Unlock” above once.</li></ol>
     <p><b>3. Automation</b> (Shortcuts → Automation → + → App): pick TikTok, Instagram, etc. → <i>Is Opened</i> → <b>Run Immediately</b> → New Blank Automation:</p>
